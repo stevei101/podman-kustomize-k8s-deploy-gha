@@ -1,0 +1,140 @@
+name: Podman Build (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      backend_path:
+        description: 'Path to backend source code'
+        required: false
+        default: 'src/API'
+        type: string
+      frontend_path:
+        description: 'Path to frontend source code'
+        required: false
+        default: 'src/UI'
+        type: string
+      backend_dockerfile:
+        description: 'Backend Dockerfile path'
+        required: false
+        default: 'Dockerfile'
+        type: string
+      frontend_dockerfile:
+        description: 'Frontend Dockerfile path'
+        required: false
+        default: 'Dockerfile'
+        type: string
+      build_target:
+        description: 'Docker build target (production, development, etc.)'
+        required: false
+        default: 'production'
+        type: string
+      registry_location:
+        description: 'Artifact Registry location'
+        required: false
+        default: 'us-central1'
+        type: string
+      registry_name:
+        description: 'Artifact Registry repository name'
+        required: false
+        default: 'app-images'
+        type: string
+    secrets:
+      GCP_PROJECT_ID:
+        required: true
+      WIF_PROVIDER:
+        required: true
+      WIF_SERVICE_ACCOUNT:
+        required: true
+
+env:
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_REGION: ${{ inputs.registry_location }}
+  ARTIFACT_REGISTRY: ${{ inputs.registry_name }}
+
+jobs:
+  build-and-push:
+    name: Build and Push Images with Podman
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
+          service_account: ${{ secrets.WIF_SERVICE_ACCOUNT }}
+          token_format: 'access_token'
+          access_token_lifetime: '3600s'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          podman --version
+
+      - name: Configure Podman to use Artifact Registry
+        run: |
+          gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev
+
+      - name: Build and Push Backend Image
+        working-directory: ${{ inputs.backend_path }}
+        env:
+          REGISTRY: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}
+        run: |
+          echo "Building backend image..."
+          echo "Registry: $REGISTRY"
+          echo "Path: ${{ inputs.backend_path }}"
+          echo "Dockerfile: ${{ inputs.backend_dockerfile }}"
+          
+          # Build with Podman
+          podman build \
+            --tag $REGISTRY/backend:latest \
+            --tag $REGISTRY/backend:${{ github.sha }} \
+            --target ${{ inputs.build_target }} \
+            -f ${{ inputs.backend_dockerfile }} .
+          
+          echo "Pushing backend image..."
+          podman push $REGISTRY/backend:latest
+          podman push $REGISTRY/backend:${{ github.sha }}
+
+      - name: Build and Push Frontend Image
+        working-directory: ${{ inputs.frontend_path }}
+        env:
+          REGISTRY: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}
+        run: |
+          echo "Building frontend image..."
+          echo "Registry: $REGISTRY"
+          echo "Path: ${{ inputs.frontend_path }}"
+          echo "Dockerfile: ${{ inputs.frontend_dockerfile }}"
+          
+          # Build with Podman
+          podman build \
+            --tag $REGISTRY/frontend:latest \
+            --tag $REGISTRY/frontend:${{ github.sha }} \
+            --target ${{ inputs.build_target }} \
+            -f ${{ inputs.frontend_dockerfile }} .
+          
+          echo "Pushing frontend image..."
+          podman push $REGISTRY/frontend:latest
+          podman push $REGISTRY/frontend:${{ github.sha }}
+
+      - name: Summary
+        run: |
+          echo "## 🐳 Container Build Complete" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Registry:** \`${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Images Built:**" >> $GITHUB_STEP_SUMMARY
+          echo "- \`backend:latest\` and \`backend:${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- \`frontend:latest\` and \`frontend:${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Technology:** Podman (OCI-compliant container engine)" >> $GITHUB_STEP_SUMMARY
+
